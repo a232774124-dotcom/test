@@ -1,0 +1,14 @@
+services:
+  wallpaper-line:
+    build: .
+    container_name: laosong-wallpaper-line
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - wallpaper_data:/data
+      - ./workflows:/app/workflows:ro
+    restart: unless-stopped
+volumes:
+  wallpaper_data:
