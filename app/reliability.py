@@ -98,6 +98,12 @@ def attach_routes(app):
             (asset_id,info["filename"],info["path"],1080,1440,len(raw),info["sha256"],info["source_sha256"],core.now_local().isoformat()))
         return info
 
+    @app.get("/api/cloud/batches",dependencies=[Depends(core.require_api_access)])
+    def cloud_batches():
+        with core.db() as con:
+            rows=con.execute("SELECT day FROM briefs ORDER BY day DESC LIMIT 8").fetchall()
+        return {"dates":[r["day"] for r in rows]}
+
     @app.get("/api/cloud/{day}",dependencies=[Depends(core.require_api_access)])
     def cloud_batch(day: date):
         with core.db() as con:
@@ -122,7 +128,7 @@ def attach_routes(app):
                  "covers":[x for x in ids(day) if x not in cids],
                  "drafts":{x:4-counts.get(x,0) for x in ids(day) if counts.get(x,0)!=4}}
         unique_drafts={(d["asset_id"],d["platform"]) for d in drafts if d["asset_id"] in aids and d["platform"] in platforms}
-        ready=bool(brief) and len(aids)==3 and len(cids)==3 and len(unique_drafts)==12
+        ready=bool(brief) and len(aids)==3 and len(cids)==3 and len(unique_drafts)==12 and all(counts.get(x,0)==4 for x in ids(day))
         return {"date":day.isoformat(),"brief":dict(brief) if brief else None,
           "assets":[{"asset_id":a["asset_id"],"filename":a["filename"],"width":a["width"],"height":a["height"],"bytes":a["bytes"],"sha256":a["sha256"],"review_status":a["review_status"]} for a in valid_assets],
           "covers":[{"asset_id":c["asset_id"],"filename":c["filename"],"width":c["width"],"height":c["height"],"bytes":c["bytes"],"sha256":c["sha256"],"source_sha256":c["source_sha256"]} for c in valid_covers],
