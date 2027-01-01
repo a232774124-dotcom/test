@@ -6,6 +6,7 @@ Approval-first backend for the existing AI wallpaper dashboard. The service is d
 
 - Date-scoped brief import; no fallback to yesterday.
 - Sites-compatible API under `/api/cloud/{date}`.
+- Optional cloud job queue for a Windows GPU worker running local ComfyUI; jobs are leased, retried once and completed only by uploading real PNG bytes.
 - Original image upload as raw PNG bytes with strict date/ID checks, Pillow decode, 9:16 tolerance, minimum 1080px height, byte count and SHA-256.
 - Idempotency: identical bytes for an existing ID are accepted as already present; different bytes return 409 and never overwrite.
 - Persistent original and cover storage under `APP_DATA_DIR`, with SQLite metadata and checksum verification on reads.
@@ -27,7 +28,10 @@ Open `http://localhost:8000/docs`. In production use HTTPS, set `ENVIRONMENT=pro
 ## Sites API contract
 
 - `GET /api/cloud/batches` — lists the latest eight dated batches.
-- `GET /api/cloud/{date}` — returns brief, verified assets/covers, drafts, missing items, ready flag and human review states.
+- `GET /api/cloud/{date}` — returns brief, verified assets/covers, drafts, missing items, generation jobs, ready flag and human review states.
+- `POST /api/cloud/{date}/generation-jobs` — queue exactly three date-matched prompts for the Windows GPU worker.
+- `GET /api/worker/jobs/next` — lease the next generation job to a worker.
+- `POST /api/worker/jobs/{job_id}/complete` / `fail` — upload actual PNG bytes or report a real generation failure.
 - `PUT /api/cloud/{date}/brief` — import today's JSON brief.
 - `PUT /api/cloud/{date}/{asset_id}/image` — raw PNG bytes; headers `X-Image-Origin: imagegen`, `X-Image-Name`, `X-Image-Prompt`, `X-Library-Id`.
 - `PUT /api/cloud/{date}/{asset_id}/cover` — raw 1080x1440 PNG; header `X-Asset-Sha` must equal original SHA-256.
