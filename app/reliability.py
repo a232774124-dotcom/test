@@ -65,6 +65,13 @@ def attach_routes(app):
         return row
     def make_cover(asset_id,title):
         asset=asset_row(asset_id)
+        with core.db() as con:
+            old=con.execute("SELECT * FROM covers WHERE asset_id=?",(asset_id,)).fetchone()
+        if old:
+            old_path=Path(old["path"])
+            if old["source_sha256"]==asset["sha256"] and old_path.is_file() and digest(old_path.read_bytes())==old["sha256"]:
+                return {"filename":old["filename"],"path":old["path"],"width":old["width"],"height":old["height"],"bytes":old["bytes"],"sha256":old["sha256"],"source_sha256":old["source_sha256"],"status":"already_present"}
+            raise HTTPException(409,"Existing cover is inconsistent; refusing overwrite")
         source=Image.open(asset["path"]).convert("RGB")
         canvas=Image.new("RGB",(1080,1440),"#111827")
         draw=ImageDraw.Draw(canvas)
@@ -84,12 +91,6 @@ def attach_routes(app):
         raw=target.read_bytes(); info={"filename":target.name,"path":str(target),"width":1080,"height":1440,
             "bytes":len(raw),"sha256":digest(raw),"source_sha256":asset["sha256"]}
         with core.db() as con:
-            old=con.execute("SELECT * FROM covers WHERE asset_id=?",(asset_id,)).fetchone()
-            if old:
-                old_path=Path(old["path"])
-                if old["source_sha256"]!=asset["sha256"] or not old_path.is_file() or digest(old_path.read_bytes())!=old["sha256"]:
-                    raise HTTPException(409,"Existing cover is inconsistent; refusing overwrite")
-                return {"filename":old["filename"],"path":old["path"],"width":old["width"],"height":old["height"],"bytes":old["bytes"],"sha256":old["sha256"],"source_sha256":old["source_sha256"],"status":"already_present"}
             con.execute("""INSERT INTO covers VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(asset_id) DO UPDATE SET filename=excluded.filename,path=excluded.path,
             width=excluded.width,height=excluded.height,bytes=excluded.bytes,sha256=excluded.sha256,
