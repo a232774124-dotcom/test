@@ -93,3 +93,32 @@ def test_sites_cloud_api_full_storage_review_path_without_publishing():
     assert queue.status_code == 200
     assert queue.json()["enabled"] is False
     assert queue.json()["tasks"] == []
+
+def test_windows_worker_generation_queue_and_real_png_completion():
+    day = "2027-01-03"
+    brief = client.put(f"/api/cloud/{day}/brief", json={
+        "date": day, "topic": "Worker test", "style": "东方山水",
+        "brief": "A worker queue contract test.", "source": "test-only"
+    })
+    assert brief.status_code == 200, brief.text
+    variants = [
+        {"asset_id": f"WP-20270103-{n:03d}", "positive_prompt": f"Original test landscape variant number {n}", "width": 1024, "height": 1792, "seed": n}
+        for n in range(1, 4)
+    ]
+    queued = client.post(f"/api/cloud/{day}/generation-jobs", json={"variants": variants})
+    assert queued.status_code == 200, queued.text
+    assert len(queued.json()["jobs"]) == 3
+    claimed = client.get("/api/worker/jobs/next", headers={"X-Worker-Id": "test-windows-worker"})
+    assert claimed.status_code == 200, claimed.text
+    job = claimed.json()["job"]
+    assert job and job["status"] if "status" in job else job
+    completed = client.post(
+        f"/api/worker/jobs/{job['job_id']}/complete",
+        content=png_bytes(),
+        headers={"X-Worker-Id": "test-windows-worker", "Content-Type": "image/png"},
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "completed"
+    batch = client.get(f"/api/cloud/{day}").json()
+    assert batch["assets"][0]["asset_id"] == job["asset_id"]
+    assert batch["generation_jobs"][0]["status"] == "completed"
