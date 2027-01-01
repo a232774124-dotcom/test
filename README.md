@@ -1,50 +1,52 @@
-# Lao Song AI Wallpaper Line
+# AI Wallpaper Line
 
-A self-hosted, approval-first wallpaper production pipeline. This repository contains an original orchestration service; it does not copy or redistribute third-party application source.
+Approval-first backend for the existing AI wallpaper dashboard. The service is designed to replace unreliable browser-local handoffs with date-scoped persistent storage and verifiable file metadata.
 
-## Why this exists
-The previous prototype had three operational gaps: generated images were not reliably handed off to packaging, local browser storage was mistaken for durable workflow storage, and scheduled tasks could report progress without verifying real image files. This service makes each stage explicit and verifies assets before review.
+## What is implemented in v0.2
 
-## Pipeline
-1. Research brief: import a date-specific JSON brief. The service validates the date and allowed style.
-2. Generate: optionally call a locally hosted ComfyUI API workflow. If ComfyUI/workflow is not configured, generation is reported as blocked (never simulated).
-3. Ingest: upload the actual PNG/JPEG/WebP files. The server checks file signature, dimensions, aspect ratio, filename and date-coded ID.
-4. Preflight: inspect real dimensions, file size, alpha channel and basic image metadata. This is a technical preflight, not a copyright determination.
-5. Package: save per-platform copy drafts (Xiaohongshu, Douyin, Kuaishou, WeChat Channels) against the exact asset.
-6. Human review: only an uploaded asset can be approved or rejected.
-7. Publish: intentionally disabled in this first release. No post is sent and no external draft is created.
+- Date-scoped brief import; no fallback to yesterday.
+- Sites-compatible API under `/api/cloud/{date}`.
+- Original image upload as raw PNG bytes with strict date/ID checks, Pillow decode, 9:16 tolerance, minimum 1080px height, byte count and SHA-256.
+- Idempotency: identical bytes for an existing ID are accepted as already present; different bytes return 409 and never overwrite.
+- Persistent original and cover storage under `APP_DATA_DIR`, with SQLite metadata and checksum verification on reads.
+- Separate 1080x1440 preview covers that preserve the source original and record its SHA-256.
+- Four platform drafts per asset (小红书、抖音、快手、微信视频号), keyed by asset and platform.
+- Human review endpoint; approval is blocked until a matching cover and all four drafts exist.
+- Publishing is disabled. No platform posts or external drafts are sent.
 
 ## Run locally
+
 ```bash
 cp .env.example .env
-docker compose up --build
+# Set a long random API_TOKEN before exposing this service.
+docker compose up --build -d
 ```
-Open http://localhost:8000/docs
 
-## Required setup
-- Python 3.12+
-- Docker Compose (recommended)
-- Optional: ComfyUI running on a machine reachable from the API container, plus a valid API workflow JSON.
-- No paid image API is called by this project.
+Open `http://localhost:8000/docs`. In production use HTTPS, set `ENVIRONMENT=production`, set `API_TOKEN`, and attach a persistent disk/volume to `/data`. A container filesystem without a persistent volume is not durable.
 
-## API quick start
-- `GET /health`
-- `POST /briefs/import` with the date-specific JSON
-- `POST /batches/{date}/assets` multipart upload; expected IDs: `WP-YYYYMMDD-001` through `003`
-- `GET /batches/{date}/preflight`
-- `POST /assets/{asset_id}/review` with `{"decision":"approved"}` or `{"decision":"rejected","note":"..."}`
-- `GET /batches/{date}`
+## Sites API contract
 
-## Safety defaults
-- Publishing is hard-disabled by default.
-- No browser automation, CAPTCHA bypass, scraping behind login, or credential collection.
-- The review endpoint rejects assets that do not exist on disk.
-- The service never reports an image as generated unless an actual file was uploaded or returned by the configured ComfyUI instance.
-- Keep API credentials in environment variables; never commit real tokens.
+- `GET /api/cloud/{date}` — returns brief, verified assets/covers, drafts, missing items, ready flag and human review states.
+- `PUT /api/cloud/{date}/brief` — import today's JSON brief.
+- `PUT /api/cloud/{date}/{asset_id}/image` — raw PNG bytes; headers `X-Image-Origin: imagegen`, `X-Image-Name`, `X-Library-Id`.
+- `PUT /api/cloud/{date}/{asset_id}/cover` — raw 1080x1440 PNG; header `X-Asset-Sha` must equal original SHA-256.
+- `POST /api/cloud/{date}/{asset_id}/cover/generate?title=...` — creates a separate preview cover from an existing original.
+- `PUT /api/cloud/{date}/{asset_id}/package` — JSON `{assetSha,drafts:[{platform,title,body,tags,time}]}` with exactly four platforms and 12:00/20:00 suggestion times.
+- `POST /api/cloud/{date}/{asset_id}/review` — explicit human decision only.
+- `GET /api/cloud/{date}/publish` — read-only queue; publishing remains disabled.
 
-## Open-source components considered
-- [ComfyUI](https://github.com/Comfy-Org/ComfyUI) (GPL-3.0): optional local image-generation engine via its API. Install and comply with its license separately.
-- [Postiz](https://github.com/gitroomhq/postiz-app) (AGPL-3.0): optional future scheduling integration through its supported API/OAuth flows. It is not bundled here.
-- [n8n](https://github.com/n8n-io/n8n) (Sustainable Use License): optional orchestration layer; not bundled here.
+Send `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. Never put tokens in URLs, frontend code, Git, task prompts or browser scripts. The Sites frontend must call this API through a server-side adapter; do not expose the service token to the browser.
 
-This repository's orchestration code is provided under MIT; see LICENSE.
+## Important deployment blockers
+
+1. The existing Sites project is a frontend and cannot host a persistent Python worker or durable file volume. This backend must be deployed separately and the Sites server-side adapter must be connected to it.
+2. Real AI generation is not yet wired to a live GPU. A reachable ComfyUI API server, model and API-format workflow are still required. No fake images are generated when that dependency is missing.
+3. Publishing to Douyin/Xiaohongshu is intentionally disabled until official app permissions, OAuth, self-only visibility and result reconciliation are implemented and tested.
+4. The current version supplies the reliable ingest/package/review API, not an assertion that the production deployment is live.
+
+## Tests
+
+```bash
+pip install -r requirements.txt
+PYTHONPATH=. pytest -q
+```
