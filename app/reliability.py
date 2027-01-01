@@ -84,9 +84,12 @@ def attach_routes(app):
         raw=target.read_bytes(); info={"filename":target.name,"path":str(target),"width":1080,"height":1440,
             "bytes":len(raw),"sha256":digest(raw),"source_sha256":asset["sha256"]}
         with core.db() as con:
-            old=con.execute("SELECT sha256,source_sha256 FROM covers WHERE asset_id=?",(asset_id,)).fetchone()
-            if old and old["source_sha256"]!=asset["sha256"]:
-                raise HTTPException(409,"Existing cover belongs to a different original")
+            old=con.execute("SELECT * FROM covers WHERE asset_id=?",(asset_id,)).fetchone()
+            if old:
+                old_path=Path(old["path"])
+                if old["source_sha256"]!=asset["sha256"] or not old_path.is_file() or digest(old_path.read_bytes())!=old["sha256"]:
+                    raise HTTPException(409,"Existing cover is inconsistent; refusing overwrite")
+                return {"filename":old["filename"],"path":old["path"],"width":old["width"],"height":old["height"],"bytes":old["bytes"],"sha256":old["sha256"],"source_sha256":old["source_sha256"],"status":"already_present"}
             con.execute("""INSERT INTO covers VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(asset_id) DO UPDATE SET filename=excluded.filename,path=excluded.path,
             width=excluded.width,height=excluded.height,bytes=excluded.bytes,sha256=excluded.sha256,
@@ -117,7 +120,8 @@ def attach_routes(app):
         missing={"assets":[x for x in ids(day) if x not in aids],
                  "covers":[x for x in ids(day) if x not in cids],
                  "drafts":{x:4-counts.get(x,0) for x in ids(day) if counts.get(x,0)!=4}}
-        ready=bool(brief) and len(aids)==3 and len(cids)==3 and len(drafts)==12
+        unique_drafts={(d["asset_id"],d["platform"]) for d in drafts if d["asset_id"] in aids and d["platform"] in platforms}
+        ready=bool(brief) and len(aids)==3 and len(cids)==3 and len(unique_drafts)==12
         return {"date":day.isoformat(),"brief":dict(brief) if brief else None,
           "assets":[{"asset_id":a["asset_id"],"filename":a["filename"],"width":a["width"],"height":a["height"],"bytes":a["bytes"],"sha256":a["sha256"],"review_status":a["review_status"]} for a in valid_assets],
           "covers":[{"asset_id":c["asset_id"],"filename":c["filename"],"width":c["width"],"height":c["height"],"bytes":c["bytes"],"sha256":c["sha256"],"source_sha256":c["source_sha256"]} for c in valid_covers],
@@ -142,6 +146,7 @@ def attach_routes(app):
     async def put_image(day:date,asset_id:str,request:Request,
         x_image_origin:str=Header(default="",alias="X-Image-Origin"),
         x_image_name:str=Header(default="",alias="X-Image-Name"),
+        x_image_prompt:str=Header(default="",alias="X-Image-Prompt"),
         x_library_id:str=Header(default="",alias="X-Library-Id")):
         m=id_re.match(asset_id)
         if not m or m.group(1)!=day.strftime("%Y%m%d"): raise HTTPException(422,"Asset ID/date mismatch")
@@ -153,9 +158,11 @@ def attach_routes(app):
         if old:
             if old["sha256"]==sh: return {"asset_id":asset_id,"status":"already_present","sha256":sh}
             raise HTTPException(409,"Different bytes already stored for this ID; refusing overwrite")
-        target=core.ASSET_DIR/f"{asset_id}.png"; tmp=core.ASSET_DIR/f".{asset_id}-{uuid.uuid4().hex}.tmp.png"
-        tmp.write_bytes(raw); tmp.replace(target)
-        checks={"width":w,"height":h,"bytes":len(raw),"sha256":sh,"origin":x_image_origin,"source_name":x_image_name,"library_id":x_library_id}
+        target=core.ASSET_DIR/f"{asset_id}.png"
+        if target.exists() and digest(target.read_bytes())!=sh: raise HTTPException(409,"Orphaned file with different bytes exists; refusing overwrite")
+        tmp=core.ASSET_DIR/f".{asset_id}-{uuid.uuid4().hex}.tmp.png"
+        if not target.exists(): tmp.write_bytes(raw); tmp.replace(target)
+        checks={"width":w,"height":h,"bytes":len(raw),"sha256":sh,"origin":x_image_origin,"source_name":x_image_name,"source_prompt":x_image_prompt,"library_id":x_library_id}
         with core.db() as con:
             con.execute("""INSERT INTO assets(asset_id,day,filename,path,width,height,bytes,format,sha256,preflight,review_status,review_note,created_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,'pending','',?)""",
@@ -227,7 +234,8 @@ def attach_routes(app):
         with core.db() as con:
             c=con.execute("SELECT * FROM covers WHERE asset_id=?",(asset_id,)).fetchone()
             n=con.execute("SELECT COUNT(DISTINCT platform) AS n FROM drafts WHERE asset_id=?",(asset_id,)).fetchone()["n"]
-        if review.decision=="approved" and (not c or c["source_sha256"]!=a["sha256"] or not Path(c["path"]).is_file() or n!=4):
+        cover_valid=bool(c and c["source_sha256"]==a["sha256"] and Path(c["path"]).is_file() and digest(Path(c["path"]).read_bytes())==c["sha256"])
+        if review.decision=="approved" and (not cover_valid or n!=4):
             raise HTTPException(409,"Approval blocked: matching cover and four drafts are required")
         with core.db() as con: con.execute("UPDATE assets SET review_status=?,review_note=? WHERE asset_id=?",(review.decision,review.note,asset_id))
         return {"asset_id":asset_id,"review_status":review.decision,"human_action":True}
