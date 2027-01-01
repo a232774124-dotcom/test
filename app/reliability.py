@@ -1,7 +1,7 @@
 """Durable Sites-facing API. Never publishes to social platforms."""
 from __future__ import annotations
 import hashlib, json, re, uuid
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from fastapi import Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -21,6 +21,14 @@ def attach_routes(app):
           width INTEGER NOT NULL, height INTEGER NOT NULL, bytes INTEGER NOT NULL,
           sha256 TEXT NOT NULL, source_sha256 TEXT NOT NULL, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS generation_jobs(
+          job_id TEXT PRIMARY KEY, day TEXT NOT NULL, asset_id TEXT NOT NULL UNIQUE,
+          positive_prompt TEXT NOT NULL, negative_prompt TEXT NOT NULL,
+          width INTEGER NOT NULL, height INTEGER NOT NULL, seed INTEGER NOT NULL,
+          status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+          worker_id TEXT NOT NULL DEFAULT '', lease_until TEXT NOT NULL DEFAULT '',
+          error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS run_log(
           id TEXT PRIMARY KEY, day TEXT NOT NULL, stage TEXT NOT NULL,
           status TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
@@ -38,6 +46,16 @@ def attach_routes(app):
     class Package(BaseModel):
         assetSha: str
         drafts: list[DraftItem] = Field(min_length=4, max_length=4)
+
+    class GenerationVariant(BaseModel):
+        asset_id: str
+        positive_prompt: str = Field(min_length=10)
+        negative_prompt: str = "text, watermark, logo, signature, copyrighted character"
+        width: int = 1024
+        height: int = 1792
+        seed: int = 0
+    class GenerationBatch(BaseModel):
+        variants: list[GenerationVariant] = Field(min_length=3, max_length=3)
 
     def ids(day):
         return [f"WP-{day:%Y%m%d}-{n:03d}" for n in range(1, 4)]
@@ -97,6 +115,86 @@ def attach_routes(app):
             source_sha256=excluded.source_sha256,created_at=excluded.created_at""",
             (asset_id,info["filename"],info["path"],1080,1440,len(raw),info["sha256"],info["source_sha256"],core.now_local().isoformat()))
         return info
+
+    @app.post("/api/cloud/{day}/generation-jobs",dependencies=[Depends(core.require_api_access)])
+    def create_generation_jobs(day:date,payload:dict):
+        try: batch=GenerationBatch.model_validate(payload)
+        except Exception as exc: raise HTTPException(422,str(exc)) from exc
+        if len(batch.variants)!=3: raise HTTPException(422,"Exactly three variants are required")
+        with core.db() as con:
+            brief=con.execute("SELECT day FROM briefs WHERE day=?",(day.isoformat(),)).fetchone()
+            if not brief: raise HTTPException(409,"Today's brief must exist before generation jobs are queued")
+            results=[]
+            for v in batch.variants:
+                m=id_re.match(v.asset_id)
+                if not m or m.group(1)!=day.strftime("%Y%m%d"): raise HTTPException(422,"Generation asset ID/date mismatch")
+                existing_asset=con.execute("SELECT sha256 FROM assets WHERE asset_id=?",(v.asset_id,)).fetchone()
+                if existing_asset:
+                    results.append({"asset_id":v.asset_id,"status":"already_generated","sha256":existing_asset["sha256"]})
+                    continue
+                old=con.execute("SELECT job_id,status FROM generation_jobs WHERE asset_id=?",(v.asset_id,)).fetchone()
+                if old:
+                    results.append({"asset_id":v.asset_id,"job_id":old["job_id"],"status":old["status"]})
+                    continue
+                jid=str(uuid.uuid4()); now=core.now_local().isoformat()
+                con.execute("INSERT INTO generation_jobs VALUES(?,?,?,?,?,?,?,?,?,'queued',0,'','','',?,?)",
+                    (jid,day.isoformat(),v.asset_id,v.positive_prompt,v.negative_prompt,v.width,v.height,v.seed, "queued", now, now))
+                results.append({"asset_id":v.asset_id,"job_id":jid,"status":"queued"})
+        return {"date":day.isoformat(),"jobs":results}
+
+    @app.get("/api/worker/jobs/next",dependencies=[Depends(core.require_api_access)])
+    def claim_generation_job(worker_id:str=Header(default="",alias="X-Worker-Id")):
+        if not worker_id: raise HTTPException(400,"X-Worker-Id is required")
+        now=core.now_local(); lease=(now+timedelta(minutes=5)).isoformat()
+        with core.db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            job=con.execute("""SELECT * FROM generation_jobs WHERE attempts<2 AND
+                (status='queued' OR (status='processing' AND lease_until<?))
+                ORDER BY created_at LIMIT 1""",(now.isoformat(),)).fetchone()
+            if not job: return {"job":None}
+            con.execute("UPDATE generation_jobs SET status='processing',attempts=attempts+1,worker_id=?,lease_until=?,updated_at=? WHERE job_id=?",
+                (worker_id,lease,now.isoformat(),job["job_id"]))
+        return {"job":{"job_id":job["job_id"],"date":job["day"],"asset_id":job["asset_id"],
+            "positive_prompt":job["positive_prompt"],"negative_prompt":job["negative_prompt"],
+            "width":job["width"],"height":job["height"],"seed":job["seed"],"attempt":job["attempts"]+1}}
+
+    @app.post("/api/worker/jobs/{job_id}/complete",dependencies=[Depends(core.require_api_access)])
+    async def complete_generation_job(job_id:str,request:Request,
+        worker_id:str=Header(default="",alias="X-Worker-Id")):
+        raw=await request.body()
+        if not raw or len(raw)>core.MAX_UPLOAD_BYTES: raise HTTPException(413,"Empty image or upload too large")
+        with core.db() as con: job=con.execute("SELECT * FROM generation_jobs WHERE job_id=?",(job_id,)).fetchone()
+        if not job: raise HTTPException(404,"Generation job not found")
+        sh=digest(raw)
+        if job["status"]=="completed":
+            with core.db() as con: old=con.execute("SELECT sha256 FROM assets WHERE asset_id=?",(job["asset_id"],)).fetchone()
+            if old and old["sha256"]==sh: return {"job_id":job_id,"status":"already_completed","sha256":sh}
+            raise HTTPException(409,"Completed job has different bytes; refusing overwrite")
+        if job["status"]!="processing" or job["worker_id"]!=worker_id: raise HTTPException(409,"Job lease does not belong to this worker")
+        w,h=image_info(raw)
+        target=core.ASSET_DIR/f"{job['asset_id']}.png"; tmp=core.ASSET_DIR/f".{job['asset_id']}-{uuid.uuid4().hex}.tmp.png"
+        if target.exists() and digest(target.read_bytes())!=sh: raise HTTPException(409,"Conflicting file exists")
+        if not target.exists(): tmp.write_bytes(raw); tmp.replace(target)
+        checks={"width":w,"height":h,"bytes":len(raw),"sha256":sh,"origin":"comfyui_worker","worker_id":worker_id}
+        with core.db() as con:
+            con.execute("""INSERT OR IGNORE INTO assets(asset_id,day,filename,path,width,height,bytes,format,sha256,preflight,review_status,review_note,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,'pending','',?)""",
+            (job["asset_id"],job["day"],target.name,str(target),w,h,len(raw),"PNG",sh,json.dumps(checks),core.now_local().isoformat()))
+            con.execute("UPDATE generation_jobs SET status='completed',lease_until='',error='',updated_at=? WHERE job_id=?",
+                (core.now_local().isoformat(),job_id))
+        return {"job_id":job_id,"asset_id":job["asset_id"],"status":"completed",**checks}
+
+    @app.post("/api/worker/jobs/{job_id}/fail",dependencies=[Depends(core.require_api_access)])
+    def fail_generation_job(job_id:str,payload:dict,worker_id:str=Header(default="",alias="X-Worker-Id")):
+        reason=str(payload.get("error","generation failed"))[:1000]
+        with core.db() as con:
+            job=con.execute("SELECT * FROM generation_jobs WHERE job_id=?",(job_id,)).fetchone()
+            if not job: raise HTTPException(404,"Generation job not found")
+            if job["status"]!="processing" or job["worker_id"]!=worker_id: raise HTTPException(409,"Job lease does not belong to this worker")
+            status="queued" if job["attempts"]<2 else "failed"
+            con.execute("UPDATE generation_jobs SET status=?,lease_until='',error=?,updated_at=? WHERE job_id=?",
+                (status,reason,core.now_local().isoformat(),job_id))
+        return {"job_id":job_id,"status":status,"error":reason}
 
     @app.get("/api/cloud/batches",dependencies=[Depends(core.require_api_access)])
     def cloud_batches():
