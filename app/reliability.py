@@ -137,8 +137,8 @@ def attach_routes(app):
                     results.append({"asset_id":v.asset_id,"job_id":old["job_id"],"status":old["status"]})
                     continue
                 jid=str(uuid.uuid4()); now=core.now_local().isoformat()
-                con.execute("INSERT INTO generation_jobs VALUES(?,?,?,?,?,?,?,?,?,'queued',0,'','','',?,?)",
-                    (jid,day.isoformat(),v.asset_id,v.positive_prompt,v.negative_prompt,v.width,v.height,v.seed, "queued", now, now))
+                con.execute("INSERT INTO generation_jobs VALUES(?,?,?,?,?,?,?,?,'queued',0,'','','',?,?)",
+                    (jid,day.isoformat(),v.asset_id,v.positive_prompt,v.negative_prompt,v.width,v.height,v.seed, now, now))
                 results.append({"asset_id":v.asset_id,"job_id":jid,"status":"queued"})
         return {"date":day.isoformat(),"jobs":results}
 
