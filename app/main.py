@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -10,7 +12,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile, Request
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, Request
 from pydantic import BaseModel, Field
 from PIL import Image, UnidentifiedImageError
 
@@ -41,8 +43,8 @@ def require_api_access(request: Request):
         if ENVIRONMENT == "production":
             raise HTTPException(503, "API_TOKEN must be configured in production")
         return
-    auth = request.headers.get("authorization", "")
-    supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
+    auth = request.headers.get("authorization", "") or request.headers.get("oai-sites-authorization", "")
+    supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else (auth or request.headers.get("x-api-key", ""))
     if not supplied or not hmac.compare_digest(supplied, API_TOKEN):
         raise HTTPException(401, "API authorization required")
 
@@ -99,7 +101,7 @@ def health():
     return {"ok": True, "version": app.version, "publishing_enabled": False,
             "data_dir": str(DATA_DIR)}
 
-@app.post("/briefs/import")
+@app.post("/briefs/import", dependencies=[Depends(require_api_access)])
 def import_brief(payload: Brief):
     if payload.style not in ALLOWED_STYLES:
         raise HTTPException(422, "style is not in the approved style list")
@@ -110,7 +112,7 @@ def import_brief(payload: Brief):
            payload.source, json.dumps(raw, ensure_ascii=False), datetime.now(timezone.utc).isoformat()))
     return {"status": "imported", "date": payload.date.isoformat(), "topic": payload.topic}
 
-@app.get("/briefs/{day}")
+@app.get("/briefs/{day}", dependencies=[Depends(require_api_access)])
 def get_brief(day: date):
     with db() as con:
         row = con.execute("SELECT * FROM briefs WHERE day=?", (day.isoformat(),)).fetchone()
@@ -118,7 +120,7 @@ def get_brief(day: date):
         raise HTTPException(404, "No brief for this date; do not reuse yesterday's brief.")
     return dict(row)
 
-@app.post("/batches/{day}/assets")
+@app.post("/batches/{day}/assets", dependencies=[Depends(require_api_access)])
 async def upload_asset(day: date, file: UploadFile = File(...), asset_id: str = ""):
     expected = {f"WP-{day:%Y%m%d}-{i:03d}" for i in range(1, 4)}
     if asset_id not in expected:
@@ -160,7 +162,7 @@ async def upload_asset(day: date, file: UploadFile = File(...), asset_id: str = 
             "bytes": len(content), "format": fmt, "preflight": checks,
             "review_status": "pending"}
 
-@app.get("/batches/{day}/preflight")
+@app.get("/batches/{day}/preflight", dependencies=[Depends(require_api_access)])
 def preflight(day: date):
     with db() as con:
         rows = con.execute("SELECT * FROM assets WHERE day=? ORDER BY asset_id", (day.isoformat(),)).fetchall()
@@ -172,7 +174,7 @@ def preflight(day: date):
                         "preflight": json.loads(r["preflight"])} for r in rows],
             "ready_for_human_review": len(found) == 3}
 
-@app.post("/assets/{asset_id}/review")
+@app.post("/assets/{asset_id}/review", dependencies=[Depends(require_api_access)])
 def review(asset_id: str, payload: Review):
     if payload.decision not in {"approved", "rejected"}:
         raise HTTPException(422, "decision must be approved or rejected")
@@ -184,7 +186,7 @@ def review(asset_id: str, payload: Review):
                     (payload.decision, payload.note, asset_id))
     return {"asset_id": asset_id, "review_status": payload.decision}
 
-@app.post("/assets/{asset_id}/drafts")
+@app.post("/assets/{asset_id}/drafts", dependencies=[Depends(require_api_access)])
 def add_draft(asset_id: str, payload: Draft):
     if payload.platform not in PLATFORMS:
         raise HTTPException(422, "Unsupported platform")
@@ -199,7 +201,7 @@ def add_draft(asset_id: str, payload: Draft):
     return {"draft_id": draft_id, "asset_id": asset_id, "platform": payload.platform,
             "status": "draft_only", "published": False}
 
-@app.get("/batches/{day}")
+@app.get("/batches/{day}", dependencies=[Depends(require_api_access)])
 def get_batch(day: date):
     with db() as con:
         brief = con.execute("SELECT day,topic,style FROM briefs WHERE day=?", (day.isoformat(),)).fetchone()
@@ -210,7 +212,7 @@ def get_batch(day: date):
             "assets": [dict(x) for x in assets], "drafts": [dict(x) for x in drafts],
             "publishing": {"enabled": False, "reason": "Publishing is intentionally disabled in v0.1"}}
 
-@app.post("/publish/{asset_id}")
+@app.post("/publish/{asset_id}", dependencies=[Depends(require_api_access)])
 def publish_blocked(asset_id: str):
     raise HTTPException(423, "Publishing is disabled. Human review and official platform authorization are required.")
 
