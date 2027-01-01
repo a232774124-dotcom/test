@@ -209,6 +209,7 @@ def attach_routes(app):
             assets=con.execute("SELECT * FROM assets WHERE day=? ORDER BY asset_id",(day.isoformat(),)).fetchall()
             covers=con.execute("SELECT * FROM covers WHERE asset_id IN (SELECT asset_id FROM assets WHERE day=?) ORDER BY asset_id",(day.isoformat(),)).fetchall()
             drafts=con.execute("SELECT d.* FROM drafts d JOIN assets a ON a.asset_id=d.asset_id WHERE a.day=? ORDER BY d.asset_id,d.platform",(day.isoformat(),)).fetchall()
+            jobs=con.execute("SELECT job_id,asset_id,status,attempts,error,updated_at FROM generation_jobs WHERE day=? ORDER BY asset_id",(day.isoformat(),)).fetchall()
         valid_assets=[]
         for a in assets:
             p=Path(a["path"])
@@ -231,7 +232,7 @@ def attach_routes(app):
           "assets":[{"asset_id":a["asset_id"],"filename":a["filename"],"width":a["width"],"height":a["height"],"bytes":a["bytes"],"sha256":a["sha256"],"review_status":a["review_status"]} for a in valid_assets],
           "covers":[{"asset_id":c["asset_id"],"filename":c["filename"],"width":c["width"],"height":c["height"],"bytes":c["bytes"],"sha256":c["sha256"],"source_sha256":c["source_sha256"]} for c in valid_covers],
           "drafts":[{"asset_id":d["asset_id"],"platform":d["platform"],"title":d["title"],"body":d["body"],"tags":d["hashtags"],"time":d["suggested_time"]} for d in drafts],
-          "missing":missing,"ready":ready,"review":{a["asset_id"]:a["review_status"] for a in valid_assets},
+          "missing":missing,"ready":ready,"generation_jobs":[dict(j) for j in jobs],"review":{a["asset_id"]:a["review_status"] for a in valid_assets},
           "publishing":{"enabled":False,"reason":"Disabled until official OAuth and self-only visibility verification are implemented."}}
 
     @app.put("/api/cloud/{day}/brief",dependencies=[Depends(core.require_api_access)])
