@@ -26,9 +26,10 @@ Open `http://localhost:8000/docs`. In production use HTTPS, set `ENVIRONMENT=pro
 
 ## Sites API contract
 
+- `GET /api/cloud/batches` — lists the latest eight dated batches.
 - `GET /api/cloud/{date}` — returns brief, verified assets/covers, drafts, missing items, ready flag and human review states.
 - `PUT /api/cloud/{date}/brief` — import today's JSON brief.
-- `PUT /api/cloud/{date}/{asset_id}/image` — raw PNG bytes; headers `X-Image-Origin: imagegen`, `X-Image-Name`, `X-Library-Id`.
+- `PUT /api/cloud/{date}/{asset_id}/image` — raw PNG bytes; headers `X-Image-Origin: imagegen`, `X-Image-Name`, `X-Image-Prompt`, `X-Library-Id`.
 - `PUT /api/cloud/{date}/{asset_id}/cover` — raw 1080x1440 PNG; header `X-Asset-Sha` must equal original SHA-256.
 - `POST /api/cloud/{date}/{asset_id}/cover/generate?title=...` — creates a separate preview cover from an existing original.
 - `PUT /api/cloud/{date}/{asset_id}/package` — JSON `{assetSha,drafts:[{platform,title,body,tags,time}]}` with exactly four platforms and 12:00/20:00 suggestion times.
