@@ -6,24 +6,46 @@ import re
 import sqlite3
 import uuid
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile, Request
 from pydantic import BaseModel, Field
 from PIL import Image, UnidentifiedImageError
 
 DATA_DIR = Path(os.getenv("APP_DATA_DIR", "/data"))
 ASSET_DIR = DATA_DIR / "assets"
+COVER_DIR = DATA_DIR / "covers"
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
+API_TOKEN = os.getenv("API_TOKEN", "").strip()
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
+TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Asia/Shanghai"))
 DB_PATH = DATA_DIR / "wallpaper.sqlite3"
 ASSET_DIR.mkdir(parents=True, exist_ok=True)
+COVER_DIR.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_STYLES = {"极简柔光", "东方山水", "梦幻极光", "抽象流体", "几何光影", "星空幻境"}
 PLATFORMS = {"小红书", "抖音", "快手", "微信视频号"}
 EXPECTED_IDS = {f"WP-{d:%Y%m%d}-{i:03d}" for d in [date.today()] for i in range(1, 4)}
 
-app = FastAPI(title="Lao Song AI Wallpaper Line", version="0.1.0",
+app = FastAPI(title="AI Wallpaper Line", version="0.2.0",
               description="Approval-first wallpaper production API. Publishing is disabled.")
+
+def now_local():
+    return datetime.now(TIMEZONE)
+
+
+def require_api_access(request: Request):
+    if not API_TOKEN:
+        if ENVIRONMENT == "production":
+            raise HTTPException(503, "API_TOKEN must be configured in production")
+        return
+    auth = request.headers.get("authorization", "")
+    supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
+    if not supplied or not hmac.compare_digest(supplied, API_TOKEN):
+        raise HTTPException(401, "API authorization required")
+
 
 def db():
     con = sqlite3.connect(DB_PATH)
@@ -191,3 +213,8 @@ def get_batch(day: date):
 @app.post("/publish/{asset_id}")
 def publish_blocked(asset_id: str):
     raise HTTPException(423, "Publishing is disabled. Human review and official platform authorization are required.")
+
+
+# Sites dashboard compatibility routes: durable uploads, checksums, covers, packages and human review.
+from app.reliability import attach_routes  # noqa: E402
+attach_routes(app)
