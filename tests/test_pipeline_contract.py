@@ -55,6 +55,18 @@ def test_sites_cloud_api_full_storage_review_path_without_publishing():
         )
         assert uploaded.status_code == 200, uploaded.text
         asset_sha = uploaded.json()["sha256"]
+        same = client.put(
+            f"/api/cloud/{day}/{asset_id}/image",
+            content=raw,
+            headers={"X-Image-Origin": "imagegen", "X-Image-Name": asset_id + ".png", "Content-Type": "image/png"},
+        )
+        assert same.status_code == 200 and same.json()["status"] == "already_present"
+        conflict = client.put(
+            f"/api/cloud/{day}/{asset_id}/image",
+            content=png_bytes(color=(240, 10, 10)),
+            headers={"X-Image-Origin": "imagegen", "X-Image-Name": asset_id + ".png", "Content-Type": "image/png"},
+        )
+        assert conflict.status_code == 409
         cover = client.post(f"/api/cloud/{day}/{asset_id}/cover/generate?title=Test%20Wallpaper")
         assert cover.status_code == 200, cover.text
         bundle = client.put(f"/api/cloud/{day}/{asset_id}/package", json={
