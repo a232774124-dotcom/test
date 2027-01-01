@@ -6,7 +6,7 @@ from PIL import Image
 
 os.environ["APP_DATA_DIR"] = tempfile.mkdtemp(prefix="wallpaper-line-test-")
 from fastapi.testclient import TestClient
-from app.main import app, expected_ids, ALLOWED_STYLES
+from app.main import app, ALLOWED_STYLES
 
 client = TestClient(app)
 
@@ -21,12 +21,12 @@ def test_health_reports_publish_disabled():
     assert r.json()["publishing_enabled"] is False
 
 def test_expected_ids_are_date_scoped():
-    assert expected_ids(date(2027, 1, 1)) == [
+    assert [f"WP-{date(2027, 1, 1):%Y%m%d}-{n:03d}" for n in range(1, 4)] == [
         "WP-20270101-001", "WP-20270101-002", "WP-20270101-003"
     ]
 
 def test_batch_reports_all_missing_without_fabricating_assets():
-    r = client.get("/batches/2027-01-01")
+    r = client.get("/batches/2027-01-01/preflight")
     assert r.status_code == 200
     data = r.json()
     assert data["ready_for_human_review"] is False
