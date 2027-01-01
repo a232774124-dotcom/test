@@ -36,7 +36,7 @@ Open `http://localhost:8000/docs`. In production use HTTPS, set `ENVIRONMENT=pro
 - `POST /api/cloud/{date}/{asset_id}/review` — explicit human decision only.
 - `GET /api/cloud/{date}/publish` — read-only queue; publishing remains disabled.
 
-Send `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. Never put tokens in URLs, frontend code, Git, task prompts or browser scripts. The Sites frontend must call this API through a server-side adapter; do not expose the service token to the browser.
+Send `Authorization: Bearer <API_TOKEN>`, `OAI-Sites-Authorization: Bearer <API_TOKEN>`, or `X-API-Key: <API_TOKEN>`. Never put tokens in URLs, frontend code, Git, task prompts or browser scripts. The Sites frontend must call this API through a server-side adapter; do not expose the service token to the browser.
 
 ## Important deployment blockers
 
