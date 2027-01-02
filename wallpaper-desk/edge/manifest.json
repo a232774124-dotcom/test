@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "壁纸发布助手 · 只读预检",
+  "version": "0.1.0",
+  "description": "在已登录的云端审核页核验原图、复制文案。不会向社交平台发送内容。",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "action": {
+    "default_title": "打开或关闭壁纸助手"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  }
+}
